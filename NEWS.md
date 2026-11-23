@@ -1,3 +1,27 @@
+# hooke 0.0.8
+
+### Changes
+
+* `new_cell_count_model()` gains `network_breakdown = c("error", "truncate")`
+  (default `"error"`: no change; the default can also be set with
+  `options(hooke.network_breakdown = "truncate")`).
+  The reduced model is a `PLNmodels::PLNnetwork()` path of 30 penalties. With
+  few samples and many cell types (a single-timepoint contrast: 15 embryos,
+  347 cell types), glasso returns `NA` at the small penalties. PLNmodels then
+  leaves that model's fit silently; when it happens on a model's first
+  iteration the model has no precision matrix, and `PLNnetwork()` stops after
+  fitting every penalty with "attempt to set 'colnames' on an object with less
+  than two dimensions". Which iteration the `NA` lands on differs from run to
+  run, so the same fit crashes on some runs and not on others (v3.1.1-r1 GENE1
+  gata2a,nfatc1: 5 of 6 runs). The bootstrap count plays no part: the reduced
+  model is never bootstrapped.
+  With `"truncate"`, the path stops at the first penalty without a precision
+  matrix; that penalty and every smaller one are dropped with a warning, and
+  `ccm@info$reduced_network_path` records every penalty's status (`converged`,
+  `not_converged`, `glasso_na_exit`, `no_precision_matrix`, `not_fitted`),
+  iterations, log-likelihood and edge count. A path that does not break down
+  is fitted by the same calls in the same order as before.
+
 # hooke 0.0.7
 
 ### Changes

@@ -32,6 +32,7 @@ new_cell_count_model(
   reduction_method = "UMAP",
   random.seed = 42,
   bootstrap_strata = NULL,
+  network_breakdown = getOption("hooke.network_breakdown", "error"),
   ...
 )
 }
@@ -98,6 +99,14 @@ a condition (or a condition at one stage), and the bootstrap variance of
 the coefficients that need it becomes NA (#65). The resamples are refitted
 exactly as PLNmodels does it (same optimizer and starting point); only
 the draw differs.}
+\item{network_breakdown}{string What to do when the reduced model's network path breaks down,
+i.e. glasso returns NA on the first iteration of a penalty, which leaves that model without a
+precision matrix (few samples, many cell types, small penalties). \code{"error"} (default) fits the
+path with \code{PLNmodels::PLNnetwork()} as before, which then stops with "attempt to set
+'colnames' on an object with less than two dimensions". \code{"truncate"} stops the path at that
+penalty, drops it and every smaller one with a warning, and records the path in
+\code{ccm@info$reduced_network_path}. A path that does not break down is fitted by the same calls
+either way. The default can be set with \code{options(hooke.network_breakdown = "truncate")}.}
 }
 \value{
 a new cell_count_model object
