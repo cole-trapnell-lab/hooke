@@ -15,12 +15,17 @@
   run, so the same fit crashes on some runs and not on others (v3.1.1-r1 GENE1
   gata2a,nfatc1: 5 of 6 runs). The bootstrap count plays no part: the reduced
   model is never bootstrapped.
-  With `"truncate"`, the path stops at the first penalty without a precision
-  matrix; that penalty and every smaller one are dropped with a warning, and
-  `ccm@info$reduced_network_path` records every penalty's status (`converged`,
-  `not_converged`, `glasso_na_exit`, `no_precision_matrix`, `not_fitted`),
-  iterations, log-likelihood and edge count. A path that does not break down
-  is fitted by the same calls in the same order as before.
+  When the `NA` lands on a later iteration there is no error, but the model's
+  covariance is `NA` and its log-likelihood meaningless (+5e7 against about
+  -7e3 for intact models), every smaller penalty starts from it, and EBIC
+  selects one of these broken models (GENE1 gata2a,nfatc1, both refits).
+  With `"truncate"`, the path stops at the first penalty that broke down either
+  way; that penalty and every smaller one are dropped with a warning, so model
+  selection only sees intact fits. `ccm@info$reduced_network_path` records
+  every penalty's status (`converged`, `not_converged`, `glasso_na_exit`,
+  `no_precision_matrix`, `not_fitted`), iterations, log-likelihood, edge count
+  and whether it was kept. A path that does not break down is fitted by the
+  same calls in the same order as before.
 
 # hooke 0.0.7
 
