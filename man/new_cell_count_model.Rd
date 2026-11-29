@@ -31,6 +31,7 @@ new_cell_count_model(
   penalty_scale_exponent = 2,
   reduction_method = "UMAP",
   random.seed = 42,
+  bootstrap_strata = NULL,
   ...
 )
 }
@@ -85,6 +86,18 @@ bootstrap vhat_method.}
 \item{inception}{Not used.}
 
 \item{backend}{Method used to run bootstrap iterations.}
+
+\item{bootstrap_strata}{character or NULL. Column names of \code{colData(ccs)}
+to stratify the bootstrap by (with \code{vhat_method = "bootstrap"}), e.g.
+\code{c("knockout", "timepoint")}. Each resample then draws, with replacement,
+as many samples from every stratum as the stratum holds, so every
+resample contains every combination of these columns and every
+coefficient stays estimable. NULL (the default) keeps PLNmodels' own
+bootstrap, which resamples all samples together: a resample can then miss
+a condition (or a condition at one stage), and the bootstrap variance of
+the coefficients that need it becomes NA (#65). The resamples are refitted
+exactly as PLNmodels does it (same optimizer and starting point); only
+the draw differs.}
 }
 \value{
 a new cell_count_model object

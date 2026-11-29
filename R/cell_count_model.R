@@ -497,6 +497,17 @@ empty_ccs <- function() {
 #'    bootstrap vhat_method.
 #' @param inception Not used.
 #' @param backend Method used to run bootstrap iterations.
+#' @param bootstrap_strata character or NULL. Column names of `colData(ccs)`
+#'    to stratify the bootstrap by (with `vhat_method = "bootstrap"`), e.g.
+#'    `c("knockout", "timepoint")`. Each resample then draws, with replacement,
+#'    as many samples from every stratum as the stratum holds, so every
+#'    resample contains every combination of these columns and every
+#'    coefficient stays estimable. NULL (the default) keeps PLNmodels' own
+#'    bootstrap, which resamples all samples together: a resample can then miss
+#'    a condition (or a condition at one stage), and the bootstrap variance of
+#'    the coefficients that need it becomes NA (#65). The resamples are refitted
+#'    exactly as PLNmodels does it (same optimizer and starting point); only
+#'    the draw differs.
 #' @return a new cell_count_model object
 #' @importFrom PLNmodels prepare_data
 #' @importFrom PLNmodels PLNnetwork
@@ -530,6 +541,7 @@ new_cell_count_model <- function(ccs,
                                  penalty_scale_exponent = 2,
                                  reduction_method = "UMAP",
                                  random.seed = 42,
+                                 bootstrap_strata = NULL,
                                  ...) {
   assertthat::assert_that(is(ccs, "cell_count_set"))
 
@@ -634,6 +646,15 @@ new_cell_count_model <- function(ccs,
     covariates = colData(ccs) %>% as.data.frame(),
     offset = monocle3::size_factors(ccs)
   )
+
+  bootstrap_strata_factor <- NULL
+  if (vhat_method == "bootstrap" && !is.null(bootstrap_strata)) {
+    missing_cols <- setdiff(bootstrap_strata, colnames(pln_data))
+    assertthat::assert_that(length(missing_cols) == 0,
+      msg = paste("bootstrap_strata columns not in colData(ccs):", paste(missing_cols, collapse = ", "))
+    )
+    bootstrap_strata_factor <- interaction(pln_data[, bootstrap_strata, drop = FALSE], drop = TRUE, sep = ":")
+  }
 
   main_model_formula_str <- stringr::str_replace_all(main_model_formula_str, "~", "")
   nuisance_model_formula_str <- stringr::str_replace_all(nuisance_model_formula_str, "~", "")
@@ -776,6 +797,12 @@ new_cell_count_model <- function(ccs,
       bootstrap <- num_bootstraps
     }
 
+    # Stratified bootstrap (#65): skip PLNmodels' own resampling and run it below instead.
+    stratified_bootstrap <- vhat_method == "bootstrap" && !is.null(bootstrap_strata) && num_bootstraps > 0
+    if (stratified_bootstrap) {
+      bootstrap <- FALSE
+    }
+
 
     # bge (20221227): notes:
     #                   o I am trying to track the code in the PLNmodels master branch at Github
@@ -820,11 +847,18 @@ new_cell_count_model <- function(ccs,
       ...
     ), )
 
-
-
-
-
-
+    if (stratified_bootstrap) {
+      stratified_bootstrap_variance(full_pln_model,
+        formula = full_model_formula,
+        pln_data = pln_data,
+        strata = bootstrap_strata_factor,
+        n_resamples = num_bootstraps,
+        config_optim = PLNmodels::PLN_param(
+          backend = backend, covariance = covariance_type,
+          trace = ifelse(verbose, 2, 0), config_optim = control_optim_args
+        )$config_optim
+      )
+    }
 
     # bge (20221227): notes:
     #                   o the previous version of PLNmodels was PLNmodels    * 0.11.7-9600 2022-11-29 [1] Github (PLN-team/PLNmodels@022d59d)
@@ -910,6 +944,9 @@ new_cell_count_model <- function(ccs,
     vhat_method = vhat_method,
     info = SimpleList()
   )
+  if (!is.null(bootstrap_strata_factor)) {
+    ccm@info$bootstrap_strata <- bootstrap_strata
+  }
 
   if (keep_ccs == FALSE) {
     ccm@ccs <- empty_ccs()
