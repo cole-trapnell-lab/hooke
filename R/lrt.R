@@ -29,12 +29,37 @@ gauss_hermite_normal <- function(n = 20) {
 }
 
 # Log-likelihood of one cell group and its gradient in (beta, log sigma).
+#
+# With `gh$adaptive` unset (the default), every sample's integral uses the same
+# nodes, centred at z = 0. That rule is inaccurate when a sample's integrand is
+# narrow and far from 0, i.e. when counts are large or sigma is large: with 20
+# nodes the log-likelihood can be off by several units, more than a typical
+# test statistic, and its errors can put a spurious optimum at large sigma.
+#
+# With `gh$adaptive = TRUE`, each sample's integral is centred at the mode of
+# its integrand and scaled by the curvature there (adaptive Gauss-Hermite
+# quadrature, as in lme4's nAGQ). z = mode + tau * u, u ~ N(0, 1):
+#   L_i = tau * E_u[ p(y | mode + tau * u) * phi(mode + tau * u) / phi(u) ].
+# The gradient is the posterior expectation of the score (Fisher's identity),
+# evaluated with the same nodes.
 pln1_loglik_grad <- function(beta, log_sigma, y, lgamma_y, X, off, gh) {
   s <- exp(log_sigma)
   eta <- off + as.vector(X %*% beta)
-  e <- outer(eta, s * gh$nodes, "+")
-  lam <- exp(e)
-  lp <- y * e - lam - lgamma_y
+  if (isTRUE(gh$adaptive)) {
+    z <- pln1_posterior_mode(eta, s, y)
+    tau <- 1 / sqrt(s^2 * exp(eta + s * z) + 1)
+    u <- outer(z, rep(1, length(gh$nodes))) + outer(tau, gh$nodes)
+    e <- eta + s * u
+    lam <- exp(e)
+    # log phi(u) - log phi(node) = (node^2 - u^2) / 2; nodes run along columns
+    lp <- sweep(y * e - lam - lgamma_y - u^2 / 2 + log(tau), 2, gh$nodes^2 / 2, "+")
+    zz <- u
+  } else {
+    e <- outer(eta, s * gh$nodes, "+")
+    lam <- exp(e)
+    lp <- y * e - lam - lgamma_y
+    zz <- NULL
+  }
   lp <- sweep(lp, 2, gh$logw, "+")
   m <- lp[cbind(seq_along(y), max.col(lp, ties.method = "first"))]
   w <- exp(lp - m)
@@ -43,8 +68,23 @@ pln1_loglik_grad <- function(beta, log_sigma, y, lgamma_y, X, off, gh) {
   list(
     ll = sum(m + log(rs)),
     grad_beta = as.vector(crossprod(X, rowSums(r))),
-    grad_log_sigma = s * sum(r %*% gh$nodes)
+    grad_log_sigma = s * if (is.null(zz)) sum(r %*% gh$nodes) else sum(r * zz)
   )
+}
+
+# Mode of each sample's integrand y * (eta + s z) - exp(eta + s z) - z^2 / 2,
+# which is strictly concave in z, by Newton's method with the step capped so a
+# far start cannot overshoot into overflow.
+pln1_posterior_mode <- function(eta, s, y, iter = 50, tol = 1e-10) {
+  z <- rep(0, length(eta))
+  for (i in seq_len(iter)) {
+    lam <- exp(pmin(eta + s * z, 700))
+    step <- (y * s - s * lam - z) / (s^2 * lam + 1)
+    step <- pmax(pmin(step, 5), -5)
+    z <- z + step
+    if (max(abs(step)) < tol) break
+  }
+  z
 }
 
 # Bounds on the optimizer. Coefficients are on design columns rescaled to
@@ -144,12 +184,16 @@ pln1_lrt <- function(y, X, off, null_basis, gh, sigma_fixed = NULL) {
 # reference: "F" compares the statistic to F(1, df2), where df2 is the residual
 #   degrees of freedom (samples minus coefficients, minus one more when sigma
 #   is estimated); "chisq" compares it to chi-square(1).
+# quadrature: "fixed" (the default, and the only behaviour before 0.0.9) or
+#   "adaptive"; see pln1_loglik_grad().
 #
 # Returns a data frame with one row per cell group: lrt_statistic, lrt_p_value
 # and lrt_note (NA when the test ran; otherwise why there is no p-value).
 pln_contrast_lrt <- function(Y, X, off, contrast, sigma_fixed = NULL,
-                             reference = c("F", "chisq"), cores = 1, n_nodes = 20) {
+                             reference = c("F", "chisq"), cores = 1, n_nodes = 20,
+                             quadrature = c("fixed", "adaptive")) {
   reference <- match.arg(reference)
+  quadrature <- match.arg(quadrature)
   groups <- colnames(Y)
   out <- data.frame(
     cell_group = groups, lrt_statistic = NA_real_, lrt_p_value = NA_real_,
@@ -192,6 +236,7 @@ pln_contrast_lrt <- function(Y, X, off, contrast, sigma_fixed = NULL,
   }
   null_basis <- qr.Q(qr(matrix(cs, ncol = 1)), complete = TRUE)[, -1, drop = FALSE]
   gh <- gauss_hermite_normal(n_nodes)
+  gh$adaptive <- quadrature == "adaptive"
 
   one <- function(j) {
     y <- Y[, j]

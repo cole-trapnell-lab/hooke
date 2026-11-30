@@ -1,3 +1,25 @@
+# hooke 0.0.9
+
+### Changes
+
+* `compare_abundances()` gains `lrt_quadrature = c("fixed", "adaptive")` for
+  the likelihood-ratio test (`test = "lrt_*"`). The default, `"fixed"`, is
+  unchanged: every sample's random effect is integrated with the same 20
+  Gauss-Hermite nodes centred at 0. That rule is inaccurate when a sample's
+  integrand is narrow and far from 0, i.e. when counts or the extra variance
+  are large. There the log-likelihood can be off by several units (in one
+  real knockout, by 3-7 units at sigma around 2 and by hundreds in a simulated
+  case with counts near 900). Its errors can also put a spurious optimum at
+  large sigma, so the full model fits worse than the nested reduced model and
+  the statistic is clipped to 0. `"adaptive"` centres each sample's nodes at
+  the mode of its integrand and scales them by the curvature there (adaptive
+  Gauss-Hermite quadrature, as in lme4's `nAGQ`). It matches numerical
+  integration to about 0.01. With it, `delta_test` ends in `"_adaptive"`.
+* In one v3.1.1 knockout (GENE13 lhx1a,lhx1b,lhx5; 600 cell group x stage
+  rows), the two rules gave the same statistic for most rows (median
+  difference 0, 95th percentile 1.1) and the same calls for 207 rows; 5 rows
+  were called only by the fixed rule.
+
 # hooke 0.0.7
 
 ### Changes

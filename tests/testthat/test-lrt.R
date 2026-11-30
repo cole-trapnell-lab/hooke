@@ -176,3 +176,85 @@ test_that('the new compare_abundances() arguments default to the old behaviour',
   expect_null(f$support_by)
   expect_null(f$q_value_groups)
 })
+
+# ---- quadrature = "adaptive" (0.0.9) ----------------------------------------
+
+# A cell group with large counts and large extra variance: the integrands are
+# narrow and far from z = 0, where the fixed rule is inaccurate.
+hard_case <- function(seed = 11) {
+  s <- sim_design()
+  off <- rep(log(40), nrow(s$X))
+  y <- sim_counts(s$X, c(0.5, 0.3, -0.2, -1, 0.4, 0.6), 1.8, off, seed = seed)
+  list(s = s, off = off, y = y)
+}
+
+# Reference log-likelihood by stats::integrate(), centred at each integrand's
+# peak (found with optimize(), not the code under test) so it cannot underflow.
+loglik_by_integrate <- function(beta, sigma, y, X, off) {
+  eta <- off + as.vector(X %*% beta)
+  sum(vapply(seq_along(y), function(i) {
+    lf <- function(z) y[i] * (eta[i] + sigma * z) - exp(eta[i] + sigma * z) - lgamma(y[i] + 1) + stats::dnorm(z, log = TRUE)
+    pk <- stats::optimize(lf, c(-15, 15), maximum = TRUE)
+    f <- function(z) exp(lf(z) - pk$objective)
+    pk$objective + log(stats::integrate(f, pk$maximum - 10, pk$maximum + 10, subdivisions = 5000L, rel.tol = 1e-12)$value)
+  }, numeric(1)))
+}
+
+test_that('the adaptive rule matches numerical integration where the fixed rule does not', {
+  h <- hard_case()
+  beta <- c(0.5, 0.3, -0.2, -1, 0.4, 0.6)
+  exact <- loglik_by_integrate(beta, 1.8, h$y, h$s$X, h$off)
+  gh <- gauss_hermite_normal(20)
+  fixed <- pln1_loglik_grad(beta, log(1.8), h$y, lgamma(h$y + 1), h$s$X, h$off, gh)$ll
+  gh$adaptive <- TRUE
+  adaptive <- pln1_loglik_grad(beta, log(1.8), h$y, lgamma(h$y + 1), h$s$X, h$off, gh)$ll
+  expect_equal(adaptive, exact, tolerance = 1e-3, scale = 1)
+  expect_gt(abs(fixed - exact), 1)   # the problem the option fixes
+})
+
+test_that('the adaptive gradient matches finite differences', {
+  h <- hard_case()
+  gh <- gauss_hermite_normal(20)
+  gh$adaptive <- TRUE
+  p0 <- c(0.5, 0.3, -0.2, -1, 0.4, 0.6, log(1.8))
+  f <- function(p) pln1_loglik_grad(p[1:6], p[7], h$y, lgamma(h$y + 1), h$s$X, h$off, gh)$ll
+  num <- sapply(seq_along(p0), function(i) {
+    e <- replace(numeric(7), i, 1e-5)
+    (f(p0 + e) - f(p0 - e)) / 2e-5
+  })
+  g <- pln1_loglik_grad(p0[1:6], p0[7], h$y, lgamma(h$y + 1), h$s$X, h$off, gh)
+  expect_equal(c(g$grad_beta, g$grad_log_sigma), num, tolerance = 1e-4)
+})
+
+test_that('the adaptive statistic does not depend on the number of nodes', {
+  h <- hard_case()
+  Y <- matrix(h$y, ncol = 1, dimnames = list(NULL, "a"))
+  contrast <- c(0, 0, 0, 1, 0, 1)
+  st <- vapply(c(10, 20, 40), function(n) {
+    pln_contrast_lrt(Y, h$s$X, h$off, contrast, n_nodes = n, quadrature = "adaptive")$lrt_statistic
+  }, numeric(1))
+  expect_lt(diff(range(st)), 0.05)
+})
+
+test_that('quadrature = "fixed" is the default and unchanged', {
+  s <- sim_design()
+  off <- rep(0, nrow(s$X))
+  y <- sim_counts(s$X, c(3, 0.2, -0.1, -0.4, 0, 0), 0.3, off, seed = 2)
+  Y <- matrix(y, ncol = 1, dimnames = list(NULL, "a"))
+  contrast <- c(0, 0, 0, 1, 0, 0)
+  expect_identical(
+    pln_contrast_lrt(Y, s$X, off, contrast),
+    pln_contrast_lrt(Y, s$X, off, contrast, quadrature = "fixed")
+  )
+})
+
+test_that('with small counts and little extra variance the two rules agree', {
+  s <- sim_design()
+  off <- rep(0, nrow(s$X))
+  y <- sim_counts(s$X, c(2, 0.2, -0.1, -0.6, 0, 0.3), 0.2, off, seed = 6)
+  Y <- matrix(y, ncol = 1, dimnames = list(NULL, "a"))
+  contrast <- c(0, 0, 0, 1, 0, 0)
+  a <- pln_contrast_lrt(Y, s$X, off, contrast, quadrature = "fixed")$lrt_statistic
+  b <- pln_contrast_lrt(Y, s$X, off, contrast, quadrature = "adaptive")$lrt_statistic
+  expect_equal(a, b, tolerance = 1e-3, scale = 1)
+})
