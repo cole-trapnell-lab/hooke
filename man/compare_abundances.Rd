@@ -19,6 +19,7 @@ compare_abundances(
   contrast_se = c("independent", "covariance"),
   test = c("wald", "lrt_shared", "lrt_diagonal"),
   lrt_reference = c("F", "chisq"),
+  lrt_quadrature = c("fixed", "adaptive"),
   support_by = NULL,
   q_value_groups = NULL,
   cores = 1
@@ -97,6 +98,15 @@ model fitted with \code{keep_ccs = TRUE}.}
 statistic: \code{"F"} (the default; \code{F(1, df)} with the residual degrees of
 freedom, which is better calibrated with few samples) or \code{"chisq"}
 (chi-square with 1 df).}
+
+\item{lrt_quadrature}{How the likelihood-ratio test integrates each
+sample's random effect. \code{"fixed"} (the default, and the only behaviour
+before 0.0.9) uses the same 20 Gauss-Hermite nodes for every sample.
+\code{"adaptive"} centres each sample's nodes at the mode of its integrand and
+scales them by the curvature there. The fixed rule can misstate the
+log-likelihood by several units when counts or the extra variance are
+large, enough to add or remove calls; the adaptive rule is accurate to
+about 0.01 there. Only used with \code{test = "lrt_*"}.}
 
 \item{support_by}{\code{NULL} (the default: every row is tested) or the names of
 the columns that identify the samples behind each condition, for example

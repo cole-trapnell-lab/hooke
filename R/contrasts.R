@@ -765,6 +765,14 @@ convert_base <- function(value, from_base, to_base) {
 #'   statistic: `"F"` (the default; `F(1, df)` with the residual degrees of
 #'   freedom, which is better calibrated with few samples) or `"chisq"`
 #'   (chi-square with 1 df).
+#' @param lrt_quadrature How the likelihood-ratio test integrates each
+#'   sample's random effect. `"fixed"` (the default, and the only behaviour
+#'   before 0.0.9) uses the same 20 Gauss-Hermite nodes for every sample.
+#'   `"adaptive"` centres each sample's nodes at the mode of its integrand and
+#'   scales them by the curvature there. The fixed rule can misstate the
+#'   log-likelihood by several units when counts or the extra variance are
+#'   large, enough to add or remove calls; the adaptive rule is accurate to
+#'   about 0.01 there. Only used with `test = "lrt_*"`.
 #' @param support_by `NULL` (the default: every row is tested) or the names of
 #'   the columns that identify the samples behind each condition, for example
 #'   `c("knockout", "timepoint")`. When given, a row is recorded as not tested,
@@ -864,6 +872,7 @@ compare_abundances <- function(ccm,
                                contrast_se = c("independent", "covariance"),
                                test = c("wald", "lrt_shared", "lrt_diagonal"),
                                lrt_reference = c("F", "chisq"),
+                               lrt_quadrature = c("fixed", "adaptive"),
                                support_by = NULL,
                                q_value_groups = NULL,
                                cores = 1) {
@@ -887,6 +896,7 @@ compare_abundances <- function(ccm,
   contrast_se <- match.arg(contrast_se)
   test <- match.arg(test)
   lrt_reference <- match.arg(lrt_reference)
+  lrt_quadrature <- match.arg(lrt_quadrature)
   assertthat::assert_that(is.null(support_by) || is.character(support_by))
   assertthat::assert_that(is.null(q_value_groups) || is.character(q_value_groups))
   assertthat::assert_that(assertthat::is.count(cores))
@@ -1089,14 +1099,17 @@ compare_abundances <- function(ccm,
       names(sigma_fixed) <- colnames(model(ccm)$model_par$Sigma)
     }
     lrt <- pln_contrast_lrt(md$Y, md$X, md$off, contrast_row,
-      sigma_fixed = sigma_fixed, reference = lrt_reference, cores = cores
+      sigma_fixed = sigma_fixed, reference = lrt_reference, cores = cores,
+      quadrature = lrt_quadrature
     )
     i <- match(groups, lrt$cell_group)
     contrast_tbl$wald_p_value <- contrast_tbl$delta_p_value
     contrast_tbl$delta_p_value <- lrt$lrt_p_value[i]
     contrast_tbl$lrt_statistic <- lrt$lrt_statistic[i]
     contrast_tbl$lrt_note <- ifelse(is.na(i), "not_in_model", lrt$lrt_note[i])
-    contrast_tbl$delta_test <- paste0(test, "_", lrt_reference)
+    # The adaptive rule is named in delta_test; the fixed rule keeps the old
+    # value so existing tables and readers are unchanged.
+    contrast_tbl$delta_test <- paste0(test, "_", lrt_reference, if (lrt_quadrature == "adaptive") "_adaptive" else "")
   }
 
   # support_by: a contrast with no samples on one side, or no cells on either
