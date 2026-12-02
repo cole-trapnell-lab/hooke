@@ -508,6 +508,16 @@ empty_ccs <- function() {
 #'    the coefficients that need it becomes NA (#65). The resamples are refitted
 #'    exactly as PLNmodels does it (same optimizer and starting point); only
 #'    the draw differs.
+#' @param network_breakdown string What to do when the reduced model's network path breaks down,
+#'    i.e. glasso returns NA while fitting a penalty (few samples, many cell types, small
+#'    penalties). On a penalty's first iteration this leaves the model without a precision matrix;
+#'    later, it leaves an NA covariance and a meaningless log-likelihood that EBIC then selects.
+#'    `"error"` (default) fits the path with `PLNmodels::PLNnetwork()` as before: the first case
+#'    stops with "attempt to set 'colnames' on an object with less than two dimensions", the second
+#'    passes silently. `"truncate"` stops the path at the first penalty that broke down either way,
+#'    drops it and every smaller one with a warning, and records the path in
+#'    `ccm@info$reduced_network_path`. A path that does not break down is fitted by the same calls
+#'    either way. The default can be set with `options(hooke.network_breakdown = "truncate")`.
 #' @return a new cell_count_model object
 #' @importFrom PLNmodels prepare_data
 #' @importFrom PLNmodels PLNnetwork
@@ -542,8 +552,10 @@ new_cell_count_model <- function(ccs,
                                  reduction_method = "UMAP",
                                  random.seed = 42,
                                  bootstrap_strata = NULL,
+                                 network_breakdown = getOption("hooke.network_breakdown", "error"),
                                  ...) {
   assertthat::assert_that(is(ccs, "cell_count_set"))
+  network_breakdown <- match.arg(network_breakdown, c("error", "truncate"))
 
   assertthat::assert_that(assertthat::is.string(main_model_formula_str))
   assertthat::assert_that(assertthat::is.string(nuisance_model_formula_str))
@@ -808,7 +820,7 @@ new_cell_count_model <- function(ccs,
     #                   o I am trying to track the code in the PLNmodels master branch at Github
     #                   o I revert to the original because the PLNmodels changes break hooke.
 
-    reduced_pln_model <- do.call(PLNmodels::PLNnetwork, args = list(reduced_model_formula_str,
+    reduced_pln_args <- list(reduced_model_formula_str,
       data = pln_data,
       control = PLNmodels::PLNnetwork_param(
         backend = backend,
@@ -827,7 +839,16 @@ new_cell_count_model <- function(ccs,
         config_optim = control_optim_args
       ),
       ...
-    ), )
+    )
+    reduced_network_path <- NULL
+    if (network_breakdown == "truncate") {
+      # same fit, but a penalty that glasso cannot solve ends the path instead of the whole fit
+      reduced_network_fit <- fit_pln_network_path(reduced_pln_args, envir = environment())
+      reduced_pln_model <- reduced_network_fit$family
+      reduced_network_path <- reduced_network_fit$path
+    } else {
+      reduced_pln_model <- do.call(PLNmodels::PLNnetwork, args = reduced_pln_args, )
+    }
 
     full_pln_model <- do.call(PLNmodels::PLN, args = list(full_model_formula_str,
       data = pln_data,
@@ -946,6 +967,9 @@ new_cell_count_model <- function(ccs,
   )
   if (!is.null(bootstrap_strata_factor)) {
     ccm@info$bootstrap_strata <- bootstrap_strata
+  }
+  if (!is.null(reduced_network_path)) {
+    ccm@info$reduced_network_path <- reduced_network_path
   }
 
   if (keep_ccs == FALSE) {
