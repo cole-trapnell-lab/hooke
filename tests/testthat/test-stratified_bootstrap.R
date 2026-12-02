@@ -57,14 +57,18 @@ test_that('stratifying by knockout x stage keeps the knockout-by-time variance (
   pln_data <- sim_pln_data(n_ctrl = 8, n_ko = 2)
   pln_data$timepoint_f <- factor(pln_data$timepoint)
   f <- Abundance ~ timepoint_f + timepoint_f:knockout + offset(log(Offset))
+  ko_stage <- interaction(pln_data$knockout, pln_data$timepoint, drop = TRUE)
+  # The premise, checked on unstratified draws themselves: some resample misses a stage's knockouts.
+  # What PLNmodels' own (unstratified) bootstrap then reports for that coefficient depends on the
+  # environment (NA with the cluster's PLNmodels, no NA in the CI image), so it is not asserted here.
   set.seed(11)
-  plain <- fit_pln(f, pln_data, bootstrap = 20)
-  expect_true(anyNA(as.matrix(attr(coef(plain), "vcov_bootstrap"))))
+  plain_draws <- replicate(20, sample.int(nrow(pln_data), replace = TRUE), simplify = FALSE)
+  expect_true(any(vapply(plain_draws, function(r) any(table(ko_stage[r]) == 0), logical(1))))
 
   set.seed(11)
   fit <- fit_pln(f, pln_data, bootstrap = FALSE)
   stratified_bootstrap_variance(fit, formula = f, pln_data = pln_data,
-    strata = interaction(pln_data$knockout, pln_data$timepoint, drop = TRUE), n_resamples = 20,
+    strata = ko_stage, n_resamples = 20,
     config_optim = PLNmodels::PLN_param(covariance = "spherical", trace = 0)$config_optim)
   v <- as.matrix(attr(coef(fit), "vcov_bootstrap"))
   expect_false(anyNA(v))
