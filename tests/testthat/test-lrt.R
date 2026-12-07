@@ -258,3 +258,85 @@ test_that('with small counts and little extra variance the two rules agree', {
   b <- pln_contrast_lrt(Y, s$X, off, contrast, quadrature = "adaptive")$lrt_statistic
   expect_equal(a, b, tolerance = 1e-3, scale = 1)
 })
+
+# hooke#68: options for stages where a cell group is absent or only emerging.
+
+test_that('the per-stage sigma gradient matches finite differences', {
+  s <- sim_design()
+  off <- rep(0.1, nrow(s$X))
+  beta <- c(2, 0.3, -0.2, -0.5, 0.1, 0.2)
+  sgroup <- as.integer(factor(s$d$timepoint))
+  set.seed(31)
+  y <- rpois(nrow(s$X), exp(off + as.vector(s$X %*% beta) + rnorm(nrow(s$X), 0, c(0.2, 0.6, 1.2)[sgroup])))
+  for (adaptive in c(FALSE, TRUE)) {
+    gh <- gauss_hermite_normal(20)
+    gh$adaptive <- adaptive
+    p0 <- c(beta, log(c(0.2, 0.6, 1.2)))
+    f <- function(p) pln1_loglik_grad(p[1:6], p[7:9], y, lgamma(y + 1), s$X, off, gh, sgroup = sgroup)$ll
+    num <- sapply(seq_along(p0), function(i) {
+      h <- 1e-5
+      e <- replace(numeric(9), i, h)
+      (f(p0 + e) - f(p0 - e)) / (2 * h)
+    })
+    g <- pln1_loglik_grad(p0[1:6], p0[7:9], y, lgamma(y + 1), s$X, off, gh, sgroup = sgroup)
+    expect_equal(c(g$grad_beta, g$grad_log_sigma), num, tolerance = 1e-5)
+  }
+})
+
+test_that('a per-stage sigma with a single stage is the per-cell-group sigma', {
+  s <- sim_design()
+  off <- rep(0, nrow(s$X))
+  Y <- sapply(1:3, function(i) sim_counts(s$X, c(3, 0.2, 0.1, -0.6, 0, 0), 0.4, off, seed = 40 + i))
+  colnames(Y) <- paste0("c", 1:3)
+  contrast <- c(0, 0, 0, 1, 0, 0)
+  for (quad in c("fixed", "adaptive")) {
+    a <- pln_contrast_lrt(Y, s$X, off, contrast, quadrature = quad)
+    b <- pln_contrast_lrt(Y, s$X, off, contrast, quadrature = quad, stage = rep("all", nrow(Y)), sigma_by = "stage")
+    expect_equal(a, b, tolerance = 1e-6)
+  }
+})
+
+test_that('stage_min_cells fits each cell group on the stages where it has cells', {
+  s <- sim_design()
+  off <- rep(0, nrow(s$X))
+  emerging <- sim_counts(s$X, c(3, 0.2, 0.1, 0, 0, 0.8), 0.3, off, seed = 50)
+  emerging[s$d$timepoint == 24] <- 0                    # absent at the first stage
+  always <- sim_counts(s$X, c(3, 0.2, 0.1, 0, 0, 0.8), 0.3, off, seed = 51)
+  Y <- cbind(emerging = emerging, always = always)
+  contrast <- c(0, 0, 0, 1, 0, 1)                       # knockout minus control at 72
+  r <- pln_contrast_lrt(Y, s$X, off, contrast, quadrature = "adaptive", stage = s$d$timepoint, stage_min_cells = 1)
+  keep <- s$d$timepoint != 24
+  by_hand <- pln_contrast_lrt(Y[keep, "emerging", drop = FALSE], s$X[keep, ], off[keep], contrast, quadrature = "adaptive")
+  everything <- pln_contrast_lrt(Y[, "always", drop = FALSE], s$X, off, contrast, quadrature = "adaptive")
+  expect_equal(r$lrt_statistic, c(by_hand$lrt_statistic, everything$lrt_statistic), tolerance = 1e-8)
+  expect_equal(r$lrt_p_value, c(by_hand$lrt_p_value, everything$lrt_p_value), tolerance = 1e-8)
+  # a threshold no stage reaches leaves nothing to fit
+  r <- pln_contrast_lrt(Y, s$X, off, contrast, stage = s$d$timepoint, stage_min_cells = 1e9)
+  expect_equal(r$lrt_note, c("no_counts", "no_counts"))
+})
+
+test_that('a per-stage sigma follows stages with different extra variance', {
+  s <- sim_design(n_per = 20)
+  off <- rep(0, nrow(s$X))
+  beta <- c(3, 0.2, 0.1, 0, 0, 0)
+  sgroup <- as.integer(factor(s$d$timepoint))
+  set.seed(60)
+  y <- rpois(nrow(s$X), exp(as.vector(s$X %*% beta) + rnorm(nrow(s$X), 0, c(0.1, 0.4, 1.5)[sgroup])))
+  gh <- gauss_hermite_normal(20)
+  gh$adaptive <- TRUE
+  f <- pln1_fit(y, lgamma(y + 1), s$X, off, gh, pln1_start(y, s$X, off), sgroup = sgroup)
+  expect_length(f$sigma, 3)
+  expect_true(f$sigma[1] < f$sigma[2] && f$sigma[2] < f$sigma[3])
+  expect_lt(abs(log(f$sigma[3] / 1.5)), 0.4)
+})
+
+test_that('the stage options need stage, and sigma_by = "stage" refuses a fixed sigma', {
+  s <- sim_design()
+  off <- rep(0, nrow(s$X))
+  Y <- matrix(sim_counts(s$X, c(3, 0, 0, 0, 0, 0), 0.3, off, seed = 70), ncol = 1, dimnames = list(NULL, "a"))
+  contrast <- c(0, 0, 0, 1, 0, 0)
+  expect_error(pln_contrast_lrt(Y, s$X, off, contrast, sigma_by = "stage"), "need `stage`")
+  expect_error(pln_contrast_lrt(Y, s$X, off, contrast, stage_min_cells = 1), "need `stage`")
+  expect_error(pln_contrast_lrt(Y, s$X, off, contrast, stage = s$d$timepoint[-1], sigma_by = "stage"), "need `stage`")
+  expect_error(pln_contrast_lrt(Y, s$X, off, contrast, sigma_fixed = c(a = 0.3), stage = s$d$timepoint, sigma_by = "stage"), "sigma_fixed")
+})

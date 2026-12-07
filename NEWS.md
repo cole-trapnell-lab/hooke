@@ -1,3 +1,21 @@
+# hooke 0.0.10
+
+### Changes
+
+* The likelihood-ratio test's internal `pln_contrast_lrt()` gains two opt-in
+  options for stages where a cell group is absent or only emerging (hooke#68).
+  One sigma and a smooth time curve over every stage cannot follow a jump from
+  0 to hundreds of cells; the misfit inflates sigma and takes power from every
+  other stage. Both options take `stage`, one value per sample:
+  * `stage_min_cells`: fit each cell group only on the stages where it has at
+    least this many cells, summed over knockout and control samples. 1 drops
+    the stages where it is absent.
+  * `sigma_by = "stage"`: one sigma per cell group and stage, not one per cell
+    group.
+  The defaults (`stage_min_cells = NULL`, `sigma_by = "cell_group"`) are
+  unchanged. Not yet exposed through `compare_abundances()`: they are here to
+  benchmark against each other before one is chosen.
+
 # hooke 0.0.9
 
 ### Changes

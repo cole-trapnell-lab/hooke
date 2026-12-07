@@ -30,6 +30,11 @@ gauss_hermite_normal <- function(n = 20) {
 
 # Log-likelihood of one cell group and its gradient in (beta, log sigma).
 #
+# `log_sigma` has one entry per sigma group, and `sgroup` (one integer per
+# sample, taking every value in 1..length(log_sigma)) says which sigma each
+# sample uses. With `sgroup = NULL` all samples share log_sigma[1], the only
+# behaviour before 0.0.10. `grad_log_sigma` has one entry per sigma group.
+#
 # With `gh$adaptive` unset (the default), every sample's integral uses the same
 # nodes, centred at z = 0. That rule is inaccurate when a sample's integrand is
 # narrow and far from 0, i.e. when counts are large or sigma is large: with 20
@@ -42,8 +47,9 @@ gauss_hermite_normal <- function(n = 20) {
 #   L_i = tau * E_u[ p(y | mode + tau * u) * phi(mode + tau * u) / phi(u) ].
 # The gradient is the posterior expectation of the score (Fisher's identity),
 # evaluated with the same nodes.
-pln1_loglik_grad <- function(beta, log_sigma, y, lgamma_y, X, off, gh) {
-  s <- exp(log_sigma)
+pln1_loglik_grad <- function(beta, log_sigma, y, lgamma_y, X, off, gh, sgroup = NULL) {
+  s_g <- exp(log_sigma)
+  s <- if (is.null(sgroup)) s_g[1] else s_g[sgroup]
   eta <- off + as.vector(X %*% beta)
   if (isTRUE(gh$adaptive)) {
     z <- pln1_posterior_mode(eta, s, y)
@@ -55,7 +61,7 @@ pln1_loglik_grad <- function(beta, log_sigma, y, lgamma_y, X, off, gh) {
     lp <- sweep(y * e - lam - lgamma_y - u^2 / 2 + log(tau), 2, gh$nodes^2 / 2, "+")
     zz <- u
   } else {
-    e <- outer(eta, s * gh$nodes, "+")
+    e <- if (is.null(sgroup)) outer(eta, s * gh$nodes, "+") else eta + outer(s, gh$nodes)
     lam <- exp(e)
     lp <- y * e - lam - lgamma_y
     zz <- NULL
@@ -65,16 +71,22 @@ pln1_loglik_grad <- function(beta, log_sigma, y, lgamma_y, X, off, gh) {
   w <- exp(lp - m)
   rs <- rowSums(w)
   r <- w * (y - lam) / rs
+  grad_log_sigma <- if (is.null(sgroup)) {
+    s * if (is.null(zz)) sum(r %*% gh$nodes) else sum(r * zz)
+  } else {
+    per_sample <- if (is.null(zz)) as.vector(r %*% gh$nodes) else rowSums(r * zz)
+    as.vector(rowsum(s * per_sample, sgroup, reorder = TRUE))
+  }
   list(
     ll = sum(m + log(rs)),
     grad_beta = as.vector(crossprod(X, rowSums(r))),
-    grad_log_sigma = s * if (is.null(zz)) sum(r %*% gh$nodes) else sum(r * zz)
+    grad_log_sigma = grad_log_sigma
   )
 }
 
 # Mode of each sample's integrand y * (eta + s z) - exp(eta + s z) - z^2 / 2,
 # which is strictly concave in z, by Newton's method with the step capped so a
-# far start cannot overshoot into overflow.
+# far start cannot overshoot into overflow. `s` is one value or one per sample.
 pln1_posterior_mode <- function(eta, s, y, iter = 50, tol = 1e-10) {
   z <- rep(0, length(eta))
   for (i in seq_len(iter)) {
@@ -94,8 +106,10 @@ pln1_posterior_mode <- function(eta, s, y, iter = 50, tol = 1e-10) {
 .pln1_sigma_range <- c(0.01, 5)
 
 # Maximum-likelihood fit of one cell group. `sigma_fixed = NULL` estimates
-# sigma; otherwise sigma is held at that value.
-pln1_fit <- function(y, lgamma_y, X, off, gh, beta0, sigma0 = 0.3, sigma_fixed = NULL) {
+# sigma, one per sigma group of `sgroup` (see pln1_loglik_grad()); otherwise a
+# single sigma is held at that value. `sigma0` is recycled to one start per
+# sigma group.
+pln1_fit <- function(y, lgamma_y, X, off, gh, beta0, sigma0 = 0.3, sigma_fixed = NULL, sgroup = NULL) {
   k <- ncol(X)
   beta0[!is.finite(beta0)] <- 0
   beta0 <- pmin(pmax(beta0, -.pln1_beta_bound), .pln1_beta_bound)
@@ -118,14 +132,16 @@ pln1_fit <- function(y, lgamma_y, X, off, gh, beta0, sigma0 = 0.3, sigma_fixed =
     return(list(ll = -o$value, beta = o$par, sigma = sigma_fixed, convergence = o$convergence))
   }
 
-  if (!is.finite(sigma0)) sigma0 <- 0.3
-  ls0 <- log(min(max(sigma0, .pln1_sigma_range[1] * 1.01), .pln1_sigma_range[2] * 0.998))
+  G <- if (is.null(sgroup)) 1L else max(sgroup)
+  sigma0 <- rep_len(sigma0, G)
+  sigma0[!is.finite(sigma0)] <- 0.3
+  ls0 <- log(pmin(pmax(sigma0, .pln1_sigma_range[1] * 1.01), .pln1_sigma_range[2] * 0.998))
   cache <- new.env()
   cache$p <- NULL
   ev <- function(p) {
     if (is.null(cache$p) || any(p != cache$p)) {
       cache$p <- p
-      cache$r <- pln1_loglik_grad(p[seq_len(k)], p[k + 1], y, lgamma_y, X, off, gh)
+      cache$r <- pln1_loglik_grad(p[seq_len(k)], p[k + seq_len(G)], y, lgamma_y, X, off, gh, sgroup = sgroup)
     }
     cache$r
   }
@@ -135,10 +151,10 @@ pln1_fit <- function(y, lgamma_y, X, off, gh, beta0, sigma0 = 0.3, sigma_fixed =
       -c(r$grad_beta, r$grad_log_sigma)
     },
     method = "L-BFGS-B",
-    lower = c(rep(-.pln1_beta_bound, k), log(.pln1_sigma_range[1])),
-    upper = c(rep(.pln1_beta_bound, k), log(.pln1_sigma_range[2]))
+    lower = c(rep(-.pln1_beta_bound, k), rep(log(.pln1_sigma_range[1]), G)),
+    upper = c(rep(.pln1_beta_bound, k), rep(log(.pln1_sigma_range[2]), G))
   )
-  list(ll = -o$value, beta = o$par[seq_len(k)], sigma = exp(o$par[k + 1]), convergence = o$convergence)
+  list(ll = -o$value, beta = o$par[seq_len(k)], sigma = exp(o$par[k + seq_len(G)]), convergence = o$convergence)
 }
 
 # Poisson GLM coefficients as a starting point.
@@ -159,11 +175,11 @@ pln1_start <- function(y, X, off) {
 # other's optimum (the full fit from the reduced optimum, which it contains;
 # the reduced fit from the projected full optimum), so the statistic cannot be
 # negative because one optimizer stopped early.
-pln1_lrt <- function(y, X, off, null_basis, gh, sigma_fixed = NULL) {
+pln1_lrt <- function(y, X, off, null_basis, gh, sigma_fixed = NULL, sgroup = NULL) {
   lgamma_y <- lgamma(y + 1)
   best_of <- function(a, b) if (b$ll > a$ll) b else a
   fit <- function(Xm, beta0, sigma0 = 0.3) {
-    pln1_fit(y, lgamma_y, Xm, off, gh, beta0, sigma0 = sigma0, sigma_fixed = sigma_fixed)
+    pln1_fit(y, lgamma_y, Xm, off, gh, beta0, sigma0 = sigma0, sigma_fixed = sigma_fixed, sgroup = sgroup)
   }
   Xr <- X %*% null_basis
   full <- fit(X, pln1_start(y, X, off))
@@ -174,6 +190,28 @@ pln1_lrt <- function(y, X, off, null_basis, gh, sigma_fixed = NULL) {
   list(statistic = max(0, 2 * (full$ll - red$ll)), sigma = full$sigma)
 }
 
+# The design of one test: drops aliased columns, checks that the contrast is
+# estimable, and builds the basis of the reduced model. Xs and cs are already
+# rescaled. n_sigma: how many sigmas the fits estimate, for the F reference's
+# residual degrees of freedom.
+lrt_design <- function(Xs, cs, n_sigma) {
+  q <- qr(Xs)
+  if (qr(rbind(Xs, cs))$rank > q$rank) {
+    return(list(note = "not_estimable"))
+  }
+  keep <- sort(q$pivot[seq_len(q$rank)])
+  Xs <- Xs[, keep, drop = FALSE]
+  cs <- cs[keep]
+  if (all(abs(cs) < 1e-12)) {
+    return(list(note = "not_estimable"))
+  }
+  list(
+    X = Xs,
+    null_basis = qr.Q(qr(matrix(cs, ncol = 1)), complete = TRUE)[, -1, drop = FALSE],
+    df2 = nrow(Xs) - ncol(Xs) - n_sigma
+  )
+}
+
 # Likelihood-ratio test of one contrast in every cell group.
 #
 # Y: samples x cell groups counts. X: samples x coefficients design matrix.
@@ -182,23 +220,47 @@ pln1_lrt <- function(y, X, off, null_basis, gh, sigma_fixed = NULL) {
 # sigma_fixed: NULL (sigma estimated in both fits, per cell group) or a named
 #   vector of the sigma to hold fixed for each cell group.
 # reference: "F" compares the statistic to F(1, df2), where df2 is the residual
-#   degrees of freedom (samples minus coefficients, minus one more when sigma
-#   is estimated); "chisq" compares it to chi-square(1).
+#   degrees of freedom (samples minus coefficients, minus the number of sigmas
+#   estimated); "chisq" compares it to chi-square(1).
 # quadrature: "fixed" (the default, and the only behaviour before 0.0.9) or
 #   "adaptive"; see pln1_loglik_grad().
+#
+# Two options for stages where a cell group is absent or only emerging
+# (hooke#68). One sigma and a smooth time curve over every stage cannot follow
+# a jump from 0 to hundreds of cells; the misfit inflates sigma and takes power
+# from every other stage. Both need `stage`, one value per sample (its
+# timepoint). Defaults keep the behaviour before 0.0.10.
+# stage_min_cells: NULL (every sample) or a number. Each cell group is fitted
+#   only on the samples of stages where it has at least this many cells,
+#   summed over all samples (knockout and control) at that stage. 1 drops the
+#   stages where it is absent.
+# sigma_by: "cell_group" (one sigma per cell group) or "stage" (one sigma per
+#   cell group and stage, so a noisy stage does not inflate the others).
+#   Not with sigma_fixed.
 #
 # Returns a data frame with one row per cell group: lrt_statistic, lrt_p_value
 # and lrt_note (NA when the test ran; otherwise why there is no p-value).
 pln_contrast_lrt <- function(Y, X, off, contrast, sigma_fixed = NULL,
                              reference = c("F", "chisq"), cores = 1, n_nodes = 20,
-                             quadrature = c("fixed", "adaptive")) {
+                             quadrature = c("fixed", "adaptive"),
+                             stage = NULL, stage_min_cells = NULL,
+                             sigma_by = c("cell_group", "stage")) {
   reference <- match.arg(reference)
   quadrature <- match.arg(quadrature)
+  sigma_by <- match.arg(sigma_by)
   groups <- colnames(Y)
   out <- data.frame(
     cell_group = groups, lrt_statistic = NA_real_, lrt_p_value = NA_real_,
     lrt_note = NA_character_, stringsAsFactors = FALSE
   )
+
+  per_group <- sigma_by == "stage" || !is.null(stage_min_cells)
+  if (per_group && (is.null(stage) || length(stage) != nrow(X) || anyNA(stage))) {
+    stop("sigma_by = \"stage\" and stage_min_cells need `stage`: one non-missing value per sample.")
+  }
+  if (sigma_by == "stage" && !is.null(sigma_fixed)) {
+    stop("sigma_by = \"stage\" estimates a sigma per stage; it cannot be combined with sigma_fixed.")
+  }
 
   # Rescale design columns to max |x| = 1 so a bounded coefficient cannot
   # overflow exp(); the contrast is rescaled to match.
@@ -207,39 +269,56 @@ pln_contrast_lrt <- function(Y, X, off, contrast, sigma_fixed = NULL,
   cs <- contrast * d
 
   # Aliased design columns are dropped. A contrast outside the row space of the
-  # design has no estimate (for example a condition with no samples).
-  q <- qr(Xs)
-  if (qr(rbind(Xs, cs))$rank > q$rank) {
-    out$lrt_note <- "not_estimable"
+  # design has no estimate (for example a condition with no samples). Fitting
+  # on fewer samples cannot make it estimable, so this holds for every cell
+  # group.
+  n_sigma <- if (!is.null(sigma_fixed)) 0 else if (sigma_by == "stage") length(unique(stage)) else 1
+  design <- lrt_design(Xs, cs, n_sigma)
+  if (!is.null(design$note)) {
+    out$lrt_note <- design$note
     return(out)
   }
-  keep <- sort(q$pivot[seq_len(q$rank)])
-  Xs <- Xs[, keep, drop = FALSE]
-  cs <- cs[keep]
-  if (all(abs(cs) < 1e-12)) {
-    out$lrt_note <- "not_estimable"
-    return(out)
-  }
-
-  n <- nrow(Xs)
-  k <- ncol(Xs)
-  df2 <- n - k - if (is.null(sigma_fixed)) 1 else 0
-  if (reference == "F" && df2 < 1) {
+  if (!per_group && reference == "F" && design$df2 < 1) {
     out$lrt_note <- "insufficient_df"
     return(out)
   }
 
+  n <- nrow(Xs)
   if (is.matrix(off)) {
     stopifnot(nrow(off) == n, ncol(off) == length(groups))
   } else {
     stopifnot(length(off) == n)
   }
-  null_basis <- qr.Q(qr(matrix(cs, ncol = 1)), complete = TRUE)[, -1, drop = FALSE]
   gh <- gauss_hermite_normal(n_nodes)
   gh$adaptive <- quadrature == "adaptive"
+  stage_chr <- if (per_group) as.character(stage) else NULL
 
   one <- function(j) {
     y <- Y[, j]
+    off_j <- if (is.matrix(off)) off[, j] else off
+    dsg <- design
+    sgroup <- NULL
+    if (per_group) {
+      rows <- seq_len(n)
+      if (!is.null(stage_min_cells)) {
+        per_stage <- tapply(y, stage_chr, sum)
+        rows <- which(stage_chr %in% names(per_stage)[per_stage >= stage_min_cells])
+      }
+      if (length(rows) == 0 || sum(y[rows]) <= 0) {
+        return(list(note = "no_counts"))
+      }
+      if (sigma_by == "stage") sgroup <- as.integer(factor(stage_chr[rows]))
+      ns <- if (!is.null(sigma_fixed)) 0 else if (is.null(sgroup)) 1 else max(sgroup)
+      dsg <- lrt_design(Xs[rows, , drop = FALSE], cs, ns)
+      if (!is.null(dsg$note)) {
+        return(list(note = dsg$note))
+      }
+      if (reference == "F" && dsg$df2 < 1) {
+        return(list(note = "insufficient_df"))
+      }
+      y <- y[rows]
+      off_j <- off_j[rows]
+    }
     if (sum(y) <= 0) {
       return(list(note = "no_counts"))
     }
@@ -247,8 +326,12 @@ pln_contrast_lrt <- function(Y, X, off, contrast, sigma_fixed = NULL,
     if (!is.null(s) && (!is.finite(s) || s <= 0)) {
       return(list(note = "fit_failed"))
     }
-    off_j <- if (is.matrix(off)) off[, j] else off
-    tryCatch(pln1_lrt(y, Xs, off_j, null_basis, gh, sigma_fixed = s),
+    tryCatch(
+      {
+        r <- pln1_lrt(y, dsg$X, off_j, dsg$null_basis, gh, sigma_fixed = s, sgroup = sgroup)
+        r$df2 <- dsg$df2
+        r
+      },
       error = function(e) list(note = "fit_failed")
     )
   }
@@ -258,6 +341,7 @@ pln_contrast_lrt <- function(Y, X, off, contrast, sigma_fixed = NULL,
     lapply(seq_along(groups), one)
   }
 
+  df2 <- rep(design$df2, length(groups))
   for (j in seq_along(groups)) {
     r <- res[[j]]
     if (!is.list(r) || (is.null(r$statistic) && is.null(r$note))) {
@@ -266,6 +350,7 @@ pln_contrast_lrt <- function(Y, X, off, contrast, sigma_fixed = NULL,
       out$lrt_note[j] <- r$note
     } else {
       out$lrt_statistic[j] <- r$statistic
+      df2[j] <- r$df2
     }
   }
   out$lrt_p_value <- if (reference == "F") {
