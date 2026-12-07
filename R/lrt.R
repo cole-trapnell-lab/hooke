@@ -184,6 +184,16 @@ pln1_lrt <- function(y, X, off, null_basis, gh, sigma_fixed = NULL, sgroup = NUL
   Xr <- X %*% null_basis
   full <- fit(X, pln1_start(y, X, off))
   red <- fit(Xr, pln1_start(y, Xr, off))
+  # With adaptive quadrature or per-stage sigmas, also start sigma at 1. From
+  # the default start the optimizer can stop where it began: when a cell group
+  # has no cells at some stages, the Poisson start puts coefficients near the
+  # bounds, and L-BFGS-B reports convergence with a large gradient (a GENE9
+  # tfap2b row: log-likelihood -2138 at the start, -134 from sigma 0.5-2). The
+  # fixed rule keeps its single start so its output is unchanged.
+  if (is.null(sigma_fixed) && (isTRUE(gh$adaptive) || !is.null(sgroup))) {
+    full <- best_of(full, fit(X, pln1_start(y, X, off), sigma0 = 1))
+    red <- best_of(red, fit(Xr, pln1_start(y, Xr, off), sigma0 = 1))
+  }
   full <- best_of(full, fit(X, as.vector(null_basis %*% red$beta), red$sigma))
   red <- best_of(red, fit(Xr, stats::lm.fit(Xr, X %*% full$beta)$coefficients, full$sigma))
   full <- best_of(full, fit(X, as.vector(null_basis %*% red$beta), red$sigma))
