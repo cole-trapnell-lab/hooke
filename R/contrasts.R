@@ -160,7 +160,11 @@ my_pln_predict_cond <- function(ccm,
 #' @param newdata tibble A tibble of variables used for the prediction.
 #' @param min_log_abund numeric Minimum log abundance value.
 #' @param cell_group string The name of the groups that are being estimated.
-#' @param log_scale Desired log scale for the output. Default is natural log.
+#' @param scale Scale of the output: \code{"log"} (natural log, the default),
+#'    \code{"log10"}, \code{"log2"} or \code{"per_1000"}. \code{"log"} and
+#'    \code{"log10"} return \code{log_abund}, \code{log_abund_se} and
+#'    \code{log_abund_sd} in that base; \code{"log2"} returns them as
+#'    \code{log2_abund}, \code{log2_abund_se} and \code{log2_abund_sd}.
 #' @return A tibble of cell abundance predictions.
 #' @importFrom tibble tibble
 #' @export
@@ -303,11 +307,13 @@ estimate_abundances <- function(ccm,
     tidyr::unnest(c(timepoint_abund))
 
   if (scale == "log2") {
+    # A natural-log quantity becomes log2 by dividing by log(2); the SE and SD
+    # rescale the same way. These are the names McClintock already uses.
     pred_out_tbl <- pred_out_tbl %>%
       mutate(
-        log2_abund = log2(exp(log_abund)),
-        log_abund_se = log2(exp(log_abund_se)),
-        log_abund_se = log2(exp(log_abund_sd))
+        log2_abund = log_abund / log(2),
+        log2_abund_se = log_abund_se / log(2),
+        log2_abund_sd = log_abund_sd / log(2)
       ) %>%
       select(-c(log_abund, log_abund_se, log_abund_sd))
   } else if (scale == "log10") {
@@ -878,7 +884,7 @@ compare_abundances <- function(ccm,
       error = function(e) FALSE
     ),
     msg = paste(
-      'Argument method must be one of "size_factors",',
+      'Argument method must be one of',
       '"BH", "bonferroni", "hochberg", "hommel", or "BY".'
     )
   )

@@ -111,8 +111,10 @@ empty_sparse_matrix <- function(nrow = 0L, ncol = 0L, format = "R", dtype = "d")
 #'    retained cell_groups.
 #' @param norm_method string Normalization method used to compute scaling
 #'    factors used as offset during PLN inference.
-#' @param size_factors numeric vector or matrix User supplied vector or matrix of
-#'    offsets passed the PLNmodels::prepare_data() method.
+#' @param size_factors named numeric vector User supplied size factors, one per
+#'    sample, named by sample. Used as the model offset when
+#'    \code{norm_method = "size_factors"} (the default); ignored otherwise.
+#'    Names must cover every sample; extra names are dropped.
 #' @return a new cell_data_set object
 #' @importFrom dplyr summarize
 #' @importFrom dplyr %>%
@@ -356,6 +358,10 @@ new_cell_count_set <- function(cds,
         covariates = colData(ccs) %>% as.data.frame(),
         offset = size_factors
       )
+      # new_cell_count_model() and estimate_abundances() read the offset from
+      # Size_Factor, so the user's size factors must be stored there (they
+      # were checked above and then dropped, leaving Monocle's defaults).
+      colData(ccs)$Size_Factor <- unname(size_factors[colnames(ccs)])
     } else {
       pln_data <- PLNmodels::prepare_data(
         counts = counts(ccs) + pseudocount,
@@ -995,6 +1001,10 @@ new_cell_count_model <- function(ccs,
 #' @param sparsity_factor A positive number to control how sparse the PLN network
 #'    is. Larger values make the network sparser.
 #' @param models_to_update string The model to update. Must be one of "both", "full", or "reduced".
+#'    Only a PLN network family has a sparsity path to select from. The reduced
+#'    model is always one; the full model, as \code{new_cell_count_model()} fits
+#'    it, is a single PLN fit. So \code{"full"} is an error for such a model,
+#'    and \code{"both"} updates only the reduced model.
 #' @return an updated cell_count_model object.
 #' @importFrom PLNmodels getBestModel
 #' @importFrom PLNmodels getModel
@@ -1021,17 +1031,24 @@ select_model <- function(ccm, criterion = c("BIC", "EBIC", "StARS"), sparsity_fa
   )
   models_to_update <- match.arg(models_to_update)
 
-  # if (models_to_update == "reduced" || models_to_update == "both"){
-  base_reduced_model <- PLNmodels::getBestModel(ccm@reduced_model_family, criterion)
-  best_reduced_model <- PLNmodels::getModel(ccm@reduced_model_family, var = base_reduced_model$penalty * sparsity_factor)
-  ccm@best_reduced_model <- best_reduced_model
-  # }
+  full_is_network <- is(ccm@full_model_family, "PLNnetworkfamily")
+  assertthat::assert_that(models_to_update != "full" || full_is_network,
+    msg = paste(
+      'models_to_update = "full" needs a PLN network family, but this',
+      "model's full model is a single PLN fit with no sparsity path to",
+      'select from. Use "reduced" to select the reduced network.'
+    )
+  )
 
-  # if (models_to_update == "full" || models_to_update == "both"){
-  #  best_full_model <- PLNmodels::getBestModel(ccm@full_model_family, criterion)
-  #  best_full_model <- PLNmodels::getModel(ccm@full_model_family, var=base_reduced_model$penalty * sparsity_factor)
-  #  ccm@best_full_model = best_full_model
-  # }
+  if (models_to_update %in% c("reduced", "both")) {
+    base_reduced_model <- PLNmodels::getBestModel(ccm@reduced_model_family, criterion)
+    ccm@best_reduced_model <- PLNmodels::getModel(ccm@reduced_model_family, var = base_reduced_model$penalty * sparsity_factor)
+  }
+
+  if (models_to_update %in% c("full", "both") && full_is_network) {
+    base_full_model <- PLNmodels::getBestModel(ccm@full_model_family, criterion)
+    ccm@best_full_model <- PLNmodels::getModel(ccm@full_model_family, var = base_full_model$penalty * sparsity_factor)
+  }
 
   ccm@sparsity <- sparsity_factor
 

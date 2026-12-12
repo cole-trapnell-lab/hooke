@@ -44,8 +44,10 @@ retained cell_groups.}
 \item{norm_method}{string Normalization method used to compute scaling
 factors used as offset during PLN inference.}
 
-\item{size_factors}{numeric vector or matrix User supplied vector or matrix of
-offsets passed the PLNmodels::prepare_data() method.}
+\item{size_factors}{named numeric vector User supplied size factors, one per
+sample, named by sample. Used as the model offset when
+\code{norm_method = "size_factors"} (the default); ignored otherwise.
+Names must cover every sample; extra names are dropped.}
 }
 \value{
 a new cell_data_set object
