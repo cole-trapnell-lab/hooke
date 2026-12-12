@@ -1,3 +1,46 @@
+# hooke 0.3.0
+
+The first `DESCRIPTION` version to match a tag: the `0.1.0` and `0.2.0` tags
+both shipped `0.0.1`. It collects development versions 0.0.2–0.0.9, described
+in detail below. The code behind the Hooke paper revision is tagged
+`hooke-revision` (624c70c).
+
+### Changes a caller will notice
+
+* `compare_abundances()` no longer returns `mdfc`. It returns effect-independent
+  detectability columns instead: `mdfc80`, `power_at_margin`, the Wald interval
+  and `df_resid` (0.0.3). `power_status` and `powered_thresh` were added later
+  (0.0.5). Code that reads `mdfc` fails.
+* `compare_abundances()`'s `margin` default is now `exp(0.5)`, the 0.5 log-fold
+  calling threshold, instead of `2` (0.0.4).
+* `decorate_contrast_detectability()` adds the new columns to older tables
+  without refitting (0.0.4).
+* A standard error with no variance estimate is `NA`, not 0 (0.0.7).
+* `new_cell_count_set()` keeps per-sample logical covariates; before, they
+  collapsed to `FALSE` (0.0.2).
+* `newdata` factor columns are matched to the model's levels before prediction.
+  A level the model never saw is now an error, not a silent `NA` row.
+* `estimate_abundances_over_interval()` gains `scale` (`log`, `log10`, `log2`,
+  `per_1000`).
+
+### Opt-in (default output unchanged)
+
+* `compare_abundances()` (0.0.6) gains:
+  * `contrast_se = "covariance"`;
+  * a likelihood-ratio test, `test = "lrt_shared"` or `"lrt_diagonal"`;
+  * `support_by` and `q_value_groups`.
+* `new_cell_count_model(bootstrap_strata = )` draws each bootstrap resample
+  within strata, so no resample misses a condition (0.0.8). The default `NULL`
+  reproduces PLNmodels' bootstrap.
+* `new_cell_count_model(network_breakdown = "truncate")` survives a glasso
+  breakdown of the reduced network path (0.0.9).
+
+### Defaults kept
+
+* `num_bootstraps` stays at 10. A change on `main` (Mar 2026) had set it to
+  100; it was not carried into this release. Pass `num_bootstraps = 100` with
+  `contrast_se = "covariance"`, as recommended in 0.0.6.
+
 # hooke 0.0.9
 
 ### Changes
