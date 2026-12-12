@@ -19,7 +19,11 @@ select_model(
 \item{sparsity_factor}{A positive number to control how sparse the PLN network
 is. Larger values make the network sparser.}
 
-\item{models_to_update}{string The model to update. Must be one of "both", "full", or "reduced".}
+\item{models_to_update}{string The model to update. Must be one of "both", "full", or "reduced".
+Only a PLN network family has a sparsity path to select from. The reduced
+model is always one; the full model, as \code{new_cell_count_model()} fits
+it, is a single PLN fit. So \code{"full"} is an error for such a model,
+and \code{"both"} updates only the reduced model.}
 }
 \value{
 an updated cell_count_model object.

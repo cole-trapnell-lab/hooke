@@ -21,7 +21,11 @@ estimate_abundances(
 
 \item{cell_group}{string The name of the groups that are being estimated.}
 
-\item{log_scale}{Desired log scale for the output. Default is natural log.}
+\item{scale}{Scale of the output: \code{"log"} (natural log, the default),
+\code{"log10"}, \code{"log2"} or \code{"per_1000"}. \code{"log"} and
+\code{"log10"} return \code{log_abund}, \code{log_abund_se} and
+\code{log_abund_sd} in that base; \code{"log2"} returns them as
+\code{log2_abund}, \code{log2_abund_se} and \code{log2_abund_sd}.}
 }
 \value{
 A tibble of cell abundance predictions.

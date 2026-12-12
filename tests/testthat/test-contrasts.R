@@ -464,3 +464,36 @@ test_that('power_status is the dual of mdfc80 at the threshold the table used', 
 
   expect_equal(via_power, via_mdfc)
 })
+
+
+test_that("estimate_abundances(scale = 'log2') keeps its SE and SD columns", {
+  skip_if_not_installed("monocle3")
+  ccm <- suppressWarnings(new_cell_count_model(small_ccs(),
+    main_model_formula_str = "~ condition",
+    vhat_method = "variational_var", num_threads = 1
+  ))
+  nd <- tibble::tibble(condition = "ko")
+  ln <- estimate_abundances(ccm, nd)
+  l2 <- estimate_abundances(ccm, nd, scale = "log2")
+
+  expect_true(all(c("log2_abund", "log2_abund_se", "log2_abund_sd") %in% names(l2)))
+  expect_false(any(c("log_abund", "log_abund_se", "log_abund_sd") %in% names(l2)))
+  expect_equal(l2$log2_abund, ln$log_abund / log(2))
+  expect_equal(l2$log2_abund_se, ln$log_abund_se / log(2))
+  expect_equal(l2$log2_abund_sd, ln$log_abund_sd / log(2))
+  expect_true(all(l2$log2_abund_se > 0))
+})
+
+
+test_that("compare_abundances' method error lists only real methods", {
+  skip_if_not_installed("monocle3")
+  ccm <- suppressWarnings(new_cell_count_model(small_ccs(),
+    main_model_formula_str = "~ condition",
+    vhat_method = "variational_var", num_threads = 1
+  ))
+  cond_x <- estimate_abundances(ccm, tibble::tibble(condition = "ctrl"))
+  cond_y <- estimate_abundances(ccm, tibble::tibble(condition = "ko"))
+  err <- tryCatch(compare_abundances(ccm, cond_x, cond_y, method = "bogus"), error = conditionMessage)
+  expect_match(err, '"BH", "bonferroni"', fixed = TRUE)
+  expect_no_match(err, "size_factors", fixed = TRUE)
+})

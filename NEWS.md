@@ -1,3 +1,25 @@
+# hooke 0.3.1
+
+Fixes to four API bugs. Default calls return what they did before; only a
+caller using the argument named below sees a change.
+
+### Changes
+
+* `new_cell_count_set(size_factors = )` now sets the model offset. The size
+  factors were checked and then dropped, so the model used Monocle's default
+  size factors instead. A model fitted with user size factors before 0.3.1 used
+  the defaults: refit it to use yours.
+* `estimate_abundances(scale = "log2")` (and
+  `estimate_abundances_over_interval(scale = "log2")`) now returns
+  `log2_abund_se` and `log2_abund_sd` next to `log2_abund`. Before, it dropped
+  every SE and SD column.
+* `select_model(models_to_update = )` is no longer ignored. `"reduced"` and
+  `"both"` select the reduced network, as every call did before. `"full"` is now
+  an error: the full model is a single PLN fit, with no sparsity path to select
+  from. Before, it silently updated the reduced model.
+* `compare_abundances()`'s error for an unknown `method` no longer lists
+  `"size_factors"`, which was never a valid value.
+
 # hooke 0.3.0
 
 The first `DESCRIPTION` version to match a tag: the `0.1.0` and `0.2.0` tags
