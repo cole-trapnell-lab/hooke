@@ -263,7 +263,7 @@ new_cell_count_set <- function(cds,
         tail(names(sort(table(x, useNA = "ifany"))), 1)
       }),
       across(where(is.logical), function(x) {
-        (sum(x, na.rm = T) == 1)
+        (mean(x, na.rm = T) > 0.5)
       })
     )
 
@@ -497,6 +497,27 @@ empty_ccs <- function() {
 #'    bootstrap vhat_method.
 #' @param inception Not used.
 #' @param backend Method used to run bootstrap iterations.
+#' @param bootstrap_strata character or NULL. Column names of `colData(ccs)`
+#'    to stratify the bootstrap by (with `vhat_method = "bootstrap"`), e.g.
+#'    `c("knockout", "timepoint")`. Each resample then draws, with replacement,
+#'    as many samples from every stratum as the stratum holds, so every
+#'    resample contains every combination of these columns and every
+#'    coefficient stays estimable. NULL (the default) keeps PLNmodels' own
+#'    bootstrap, which resamples all samples together: a resample can then miss
+#'    a condition (or a condition at one stage), and the bootstrap variance of
+#'    the coefficients that need it becomes NA (#65). The resamples are refitted
+#'    exactly as PLNmodels does it (same optimizer and starting point); only
+#'    the draw differs.
+#' @param network_breakdown string What to do when the reduced model's network path breaks down,
+#'    i.e. glasso returns NA while fitting a penalty (few samples, many cell types, small
+#'    penalties). On a penalty's first iteration this leaves the model without a precision matrix;
+#'    later, it leaves an NA covariance and a meaningless log-likelihood that EBIC then selects.
+#'    `"error"` (default) fits the path with `PLNmodels::PLNnetwork()` as before: the first case
+#'    stops with "attempt to set 'colnames' on an object with less than two dimensions", the second
+#'    passes silently. `"truncate"` stops the path at the first penalty that broke down either way,
+#'    drops it and every smaller one with a warning, and records the path in
+#'    `ccm@info$reduced_network_path`. A path that does not break down is fitted by the same calls
+#'    either way. The default can be set with `options(hooke.network_breakdown = "truncate")`.
 #' @return a new cell_count_model object
 #' @importFrom PLNmodels prepare_data
 #' @importFrom PLNmodels PLNnetwork
@@ -521,7 +542,7 @@ new_cell_count_model <- function(ccs,
                                  pln_num_penalties = 30,
                                  vhat_method = c("bootstrap", "variational_var", "sandwich_var", "jackknife"),
                                  covariance_type = c("spherical", "full", "diagonal"),
-                                 num_bootstraps = 100,
+                                 num_bootstraps = 10,
                                  inception = NULL,
                                  backend = c("nlopt", "torch"),
                                  num_threads = 1,
@@ -530,8 +551,11 @@ new_cell_count_model <- function(ccs,
                                  penalty_scale_exponent = 2,
                                  reduction_method = "UMAP",
                                  random.seed = 42,
+                                 bootstrap_strata = NULL,
+                                 network_breakdown = getOption("hooke.network_breakdown", "error"),
                                  ...) {
   assertthat::assert_that(is(ccs, "cell_count_set"))
+  network_breakdown <- match.arg(network_breakdown, c("error", "truncate"))
 
   assertthat::assert_that(assertthat::is.string(main_model_formula_str))
   assertthat::assert_that(assertthat::is.string(nuisance_model_formula_str))
@@ -634,6 +658,15 @@ new_cell_count_model <- function(ccs,
     covariates = colData(ccs) %>% as.data.frame(),
     offset = monocle3::size_factors(ccs)
   )
+
+  bootstrap_strata_factor <- NULL
+  if (vhat_method == "bootstrap" && !is.null(bootstrap_strata)) {
+    missing_cols <- setdiff(bootstrap_strata, colnames(pln_data))
+    assertthat::assert_that(length(missing_cols) == 0,
+      msg = paste("bootstrap_strata columns not in colData(ccs):", paste(missing_cols, collapse = ", "))
+    )
+    bootstrap_strata_factor <- interaction(pln_data[, bootstrap_strata, drop = FALSE], drop = TRUE, sep = ":")
+  }
 
   main_model_formula_str <- stringr::str_replace_all(main_model_formula_str, "~", "")
   nuisance_model_formula_str <- stringr::str_replace_all(nuisance_model_formula_str, "~", "")
@@ -776,12 +809,18 @@ new_cell_count_model <- function(ccs,
       bootstrap <- num_bootstraps
     }
 
+    # Stratified bootstrap (#65): skip PLNmodels' own resampling and run it below instead.
+    stratified_bootstrap <- vhat_method == "bootstrap" && !is.null(bootstrap_strata) && num_bootstraps > 0
+    if (stratified_bootstrap) {
+      bootstrap <- FALSE
+    }
+
 
     # bge (20221227): notes:
     #                   o I am trying to track the code in the PLNmodels master branch at Github
     #                   o I revert to the original because the PLNmodels changes break hooke.
 
-    reduced_pln_model <- do.call(PLNmodels::PLNnetwork, args = list(reduced_model_formula_str,
+    reduced_pln_args <- list(reduced_model_formula_str,
       data = pln_data,
       control = PLNmodels::PLNnetwork_param(
         backend = backend,
@@ -800,7 +839,16 @@ new_cell_count_model <- function(ccs,
         config_optim = control_optim_args
       ),
       ...
-    ), )
+    )
+    reduced_network_path <- NULL
+    if (network_breakdown == "truncate") {
+      # same fit, but a penalty that glasso cannot solve ends the path instead of the whole fit
+      reduced_network_fit <- fit_pln_network_path(reduced_pln_args, envir = environment())
+      reduced_pln_model <- reduced_network_fit$family
+      reduced_network_path <- reduced_network_fit$path
+    } else {
+      reduced_pln_model <- do.call(PLNmodels::PLNnetwork, args = reduced_pln_args, )
+    }
 
     full_pln_model <- do.call(PLNmodels::PLN, args = list(full_model_formula_str,
       data = pln_data,
@@ -820,11 +868,18 @@ new_cell_count_model <- function(ccs,
       ...
     ), )
 
-
-
-
-
-
+    if (stratified_bootstrap) {
+      stratified_bootstrap_variance(full_pln_model,
+        formula = full_model_formula,
+        pln_data = pln_data,
+        strata = bootstrap_strata_factor,
+        n_resamples = num_bootstraps,
+        config_optim = PLNmodels::PLN_param(
+          backend = backend, covariance = covariance_type,
+          trace = ifelse(verbose, 2, 0), config_optim = control_optim_args
+        )$config_optim
+      )
+    }
 
     # bge (20221227): notes:
     #                   o the previous version of PLNmodels was PLNmodels    * 0.11.7-9600 2022-11-29 [1] Github (PLN-team/PLNmodels@022d59d)
@@ -910,6 +965,12 @@ new_cell_count_model <- function(ccs,
     vhat_method = vhat_method,
     info = SimpleList()
   )
+  if (!is.null(bootstrap_strata_factor)) {
+    ccm@info$bootstrap_strata <- bootstrap_strata
+  }
+  if (!is.null(reduced_network_path)) {
+    ccm@info$reduced_network_path <- reduced_network_path
+  }
 
   if (keep_ccs == FALSE) {
     ccm@ccs <- empty_ccs()
@@ -1041,7 +1102,7 @@ build_interval_formula <- function(ccs, num_breaks, interval_var = "timepoint", 
   }
 
   if (num_breaks < 3) {
-    interval_formula_str <- paste("~ ns(", interval_var, " df=1)")
+    interval_formula_str <- paste("~ ns(", interval_var, ", df=1)")
     return(interval_formula_str)
   } else {
     interval_breakpoints <- seq(interval_start, interval_stop, length.out = num_breaks)

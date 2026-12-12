@@ -12,9 +12,16 @@ compare_abundances(
   method = c("BH", "bonferroni", "hochberg", "hommel", "BY"),
   alpha = 0.05,
   power = 0.8,
+  margin = exp(0.5),
   convert_scale = FALSE,
   adjust_q_values = FALSE,
-  log_scale = c("log", "log10", "log2")
+  log_scale = c("log", "log10", "log2"),
+  contrast_se = c("independent", "covariance"),
+  test = c("wald", "lrt_shared", "lrt_diagonal"),
+  lrt_reference = c("F", "chisq"),
+  support_by = NULL,
+  q_value_groups = NULL,
+  cores = 1
 )
 }
 \arguments{
@@ -30,17 +37,156 @@ compare_abundances(
 This can be "BH" (Benjamini & Hochberg), "bonferroni" (Bonferroni),
 "hochberg" (Hochberg), "hommel", (Hommel), or "BYH" (Benjamini & Yekutieli).}
 
-\item{alpha}{Desired significance level}
+\item{alpha}{Desired significance level.}
 
-\item{power}{Desired power level for calculating minimum detectable fold change}
+\item{power}{Desired power level, used for \code{mdfc80}.}
+
+\item{margin}{The effect size to be powered against, as a \strong{fold change}
+(so \code{2} means a two-fold change), used for \code{power_at_margin}. Given as a
+fold change rather than on a log scale so that it means the same thing
+regardless of \code{log_scale}/\code{convert_scale}.
+
+Defaults to \code{exp(0.5)} (1.649-fold), the dual of a 0.5 log-fold calling
+threshold: a caller that calls a change at \code{|delta_log_abund| > 0.5} is
+powered for something that would have counted only if the margin is
+\code{exp(0.5)}. Set it to \code{exp(lfc_cut)} for whatever threshold you actually
+call phenotypes at; it is derived from that threshold, not chosen
+alongside it.
+
+A margin LARGER than the calling threshold is not conservative, it is
+wrong in the lenient direction: every row whose detection limit falls
+between the two reads as adequately powered even though its limit is
+worse than the smallest change that would have counted, so "no phenotype,
+and we would have caught one" is false for exactly those rows. The
+previous \code{2} default did this against a 0.5 threshold.}
 
 \item{convert_scale}{Whether to convert to log2 scale.}
 
+\item{adjust_q_values}{Whether to restrict multiple-testing correction to the
+rows with \code{power_at_margin >= power}. Changes what the FDR guarantee
+covers; see \code{\link[=adjust_q_values]{adjust_q_values()}}. Defaults to \code{FALSE}.}
+
 \item{log_scale}{Log scale used for estimate_abundances.}
+
+\item{contrast_se}{How the standard error of the difference is computed.
+\code{"independent"} (the default, and the only behaviour before 0.0.6) is
+\code{sqrt(se_x^2 + se_y^2)}, which treats the two estimates as independent.
+\code{"covariance"} takes the standard error of the difference itself from the
+model's coefficient covariance, so uncertainty the two estimates share
+cancels. The two agree when the estimates share nothing; they differ most
+when the model has a batch term and the contrast is outside the reference
+batch, where \code{"independent"} counts the batch term's uncertainty twice.
+Rows where either estimate sits at the \code{min_log_abund} floor keep the
+\code{"independent"} rule. With a bootstrap \code{vhat}, use at least 100 bootstraps
+with \code{"covariance"}: at 10 the standard errors are too noisy.}
+
+\item{test}{How \code{delta_p_value} is computed. \code{"wald"} (the default, and the
+only behaviour before 0.0.6) is the t test of
+\code{delta_log_abund / delta_log_abund_se}. \code{"lrt_shared"} and \code{"lrt_diagonal"}
+replace it with a likelihood-ratio test of the same contrast: each cell
+group is refitted with and without the difference between \code{cond_y} and
+\code{cond_x}, on its exact Poisson log-normal likelihood. \code{"lrt_shared"} holds
+each cell group's variance at the value in the fitted model (one shared
+value under a spherical covariance); \code{"lrt_diagonal"} estimates a variance
+per cell group in both fits. Unlike the Wald test, a likelihood-ratio test
+does not lose power when a cell group nearly disappears. Estimates,
+standard errors and the detectability columns are not changed. Needs a
+model fitted with \code{keep_ccs = TRUE}.}
+
+\item{lrt_reference}{Reference distribution for the likelihood-ratio
+statistic: \code{"F"} (the default; \code{F(1, df)} with the residual degrees of
+freedom, which is better calibrated with few samples) or \code{"chisq"}
+(chi-square with 1 df).}
+
+\item{support_by}{\code{NULL} (the default: every row is tested) or the names of
+the columns that identify the samples behind each condition, for example
+\code{c("knockout", "timepoint")}. When given, a row is recorded as not tested,
+with \code{NA} p- and q-values, if either condition has no samples or the cell
+group has no cells in either condition, since the model can only be
+interpolating there. Needs a model fitted with \code{keep_ccs = TRUE}.}
+
+\item{q_value_groups}{\code{NULL} (the default: correct over every row) or a
+character vector of \code{by} values. When given, multiple-testing correction
+covers only those rows and the others get an \code{NA} \code{delta_q_value}. The
+groups must be chosen without looking at the contrast, for example cell
+types a reference says are present at that stage.}
+
+\item{cores}{Number of cores for the likelihood-ratio refits.}
 }
 \value{
-tibble A table contrasting cond_x and cond_y (interpret as Y/X).
+tibble A table contrasting cond_x and cond_y (interpret as Y/X), with
+one row per \code{by} group. Columns of interest:
+\describe{
+\item{\code{delta_log_abund}, \code{delta_log_abund_se}}{Difference in abundance and
+its standard error, on the log scale given by \code{log_scale}/\code{convert_scale}.}
+\item{\code{delta_p_value}, \code{delta_q_value}}{Two-sided t test and its
+multiple-testing adjustment.}
+\item{\code{delta_log_abund_lo}, \code{delta_log_abund_hi}}{Wald confidence interval
+on \code{delta_log_abund} at level \code{1 - alpha}.}
+\item{\code{df_resid}}{Residual degrees of freedom of the fit, so a caller can
+rebuild the interval or an equivalence test from the table alone.}
+\item{\code{mdfc80}}{Minimum detectable fold change at the requested \code{power}:
+the smallest change the contrast could have caught. \code{NA} where no
+detection limit is defined.}
+\item{\code{power_at_margin}}{Power to detect a change of \code{margin}: the dual
+of \code{mdfc80}, fixing the effect and reporting the power rather than the
+reverse. \code{NA} on the same rows as \code{mdfc80}.}
+\item{\code{margin_fold_change}}{The \code{margin} used, so the table records what
+it was powered for.}
+\item{\code{power_status}}{\code{power_at_margin} thresholded at the requested
+\code{power}: \code{"Powered"} or \code{"Underpowered"}, never \code{NA}. Written so that
+consumers stop reimplementing the comparison and drifting apart.}
+\item{\code{powered_thresh}}{The threshold behind \code{power_status}. With
+\code{power_at_margin} beside it, \code{\link[=calculate_power_status]{calculate_power_status()}} reproduces the
+column, or recomputes it at any other cutoff, from the table alone.}
+\item{\code{contrast_note}}{Why \code{mdfc80} and \code{power_at_margin} are \code{NA}:
+\code{"degenerate_fit"} (zero or non-finite SE) or \code{"insufficient_df"}.
+\code{NA} when the row is fine.}
+\item{\code{observed_power}}{Post-hoc power, bit-identical to the column that
+was called \code{power} before 0.0.3. A deterministic restatement of
+\code{delta_p_value}, not a measure of precision. Do not filter on it.}
+\item{\code{power}}{\strong{Deprecated} alias of \code{observed_power}, retained for one
+release and scheduled for removal.}
+\item{\code{wald_p_value}, \code{lrt_statistic}, \code{lrt_note}, \code{delta_test}}{Only with
+\code{test = "lrt_*"}: the Wald p-value that \code{delta_p_value} replaced, the
+likelihood-ratio statistic, why a row has no likelihood-ratio p-value
+(\code{"no_counts"}, \code{"fit_failed"}, \code{"not_estimable"}, \code{"insufficient_df"};
+\code{NA} when it has one), and the test and reference used.}
+\item{\code{support_samples_x}, \code{support_samples_y}, \code{support_cells_x},
+\code{support_cells_y}, \code{test_status}}{Only with \code{support_by}: the samples
+and cells behind each condition, and \code{"tested"},
+\code{"not_tested_no_samples"} or \code{"not_tested_no_cells"}.}
+}
+
+\code{mdfc80} and \code{power_at_margin} are functions of \code{delta_log_abund_se},
+\code{alpha}, \code{df_resid} and a declared constant only -- never of the observed
+effect. That effect-independence is what makes either of them a fair answer
+to "were we powered to see a phenotype here?", and what makes them safe to
+filter on.
 }
 \description{
 Compare two estimates of cell abundances from a Hooke model.
+}
+\details{
+\code{power} and \code{mdfc} answered a different question than their names
+suggest, which is what 0.0.3 corrects. \code{power} substitutes
+the observed Wald statistic for the true effect, making it strictly
+increasing in \verb{|Z|} and so carrying no information beyond \code{delta_p_value}
+-- \code{power >= 0.8} is exactly \code{p <= ~0.008}. It does not measure precision:
+a cell type with a huge standard error and a fluke estimate scores high,
+while a tightly measured genuine null scores the floor. \code{mdfc} inherits
+that contamination, because a \code{dplyr::mutate()} binds \code{power = power} to
+the column created on the line above rather than to the formal argument,
+making the stored value \code{exp((z_alpha + z_observed) * SE)} -- smallest
+exactly where the data are weakest, and \code{Inf} on the most significant rows.
+
+As of 0.0.3, \code{power} survives only as a deprecated alias of
+\code{observed_power}, and the \code{mdfc} \strong{column is gone}: \code{calculate_mdfc()} was
+fixed rather than frozen, and now emits \code{mdfc80}. \code{mdfc80} is therefore not
+a drop-in for \code{mdfc} -- it is a different quantity, it differs on
+essentially every row, and any threshold chosen against \code{mdfc} needs
+rechoosing. To state that a non-significant result excludes a meaningful
+change, compare \code{mdfc80} to your margin, read \code{power_at_margin}, or build
+an equivalence test from \code{delta_log_abund}, \code{delta_log_abund_se} and
+\code{df_resid}.
 }

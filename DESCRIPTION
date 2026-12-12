@@ -1,6 +1,6 @@
 Package: hooke
 Title: Differential analysis of cell counts in single-cell experiments
-Version: 0.0.1
+Version: 0.3.0
 Authors@R: 
     person(given = "Madeleine",
            family = "Duran",
@@ -29,14 +29,16 @@ Imports:
     dplyr (>= 0.8.0.1),
     ggplot2 (>= 3.1.1),
     ggrepel (>= 0.8.1),
-    grr,
     igraph (>= 1.2.4),
     Matrix (>= 1.2-17),
     methods,
+    parallel,
     purrr (>= 0.3.2),
     RColorBrewer,
+    rlang,
     Rcpp (>= 1.0.1),
     S4Vectors,
+    splines,
     stringr (>= 1.4.0),
     tibble (>= 2.1.1),
     tidyr (>= 0.8.3),
@@ -53,7 +55,6 @@ Suggests:
     knitr,
     rmarkdown,
     spelling
-Remotes:
-    bioc::Rgraphviz
+biocViews:
 VignetteBuilder: knitr
 Language: en-US

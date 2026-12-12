@@ -20,7 +20,7 @@ new_cell_count_model(
   keep_ccs = TRUE,
   pln_min_ratio = 0.001,
   pln_num_penalties = 30,
-  vhat_method = c("bootstrap", "variational_var", "jackknife"),
+  vhat_method = c("bootstrap", "variational_var", "sandwich_var", "jackknife"),
   covariance_type = c("spherical", "full", "diagonal"),
   num_bootstraps = 10,
   inception = NULL,
@@ -31,6 +31,8 @@ new_cell_count_model(
   penalty_scale_exponent = 2,
   reduction_method = "UMAP",
   random.seed = 42,
+  bootstrap_strata = NULL,
+  network_breakdown = getOption("hooke.network_breakdown", "error"),
   ...
 )
 }
@@ -85,6 +87,28 @@ bootstrap vhat_method.}
 \item{inception}{Not used.}
 
 \item{backend}{Method used to run bootstrap iterations.}
+
+\item{bootstrap_strata}{character or NULL. Column names of \code{colData(ccs)}
+to stratify the bootstrap by (with \code{vhat_method = "bootstrap"}), e.g.
+\code{c("knockout", "timepoint")}. Each resample then draws, with replacement,
+as many samples from every stratum as the stratum holds, so every
+resample contains every combination of these columns and every
+coefficient stays estimable. NULL (the default) keeps PLNmodels' own
+bootstrap, which resamples all samples together: a resample can then miss
+a condition (or a condition at one stage), and the bootstrap variance of
+the coefficients that need it becomes NA (#65). The resamples are refitted
+exactly as PLNmodels does it (same optimizer and starting point); only
+the draw differs.}
+\item{network_breakdown}{string What to do when the reduced model's network path breaks down,
+i.e. glasso returns NA while fitting a penalty (few samples, many cell types, small
+penalties). On a penalty's first iteration this leaves the model without a precision matrix;
+later, it leaves an NA covariance and a meaningless log-likelihood that EBIC then selects.
+\code{"error"} (default) fits the path with \code{PLNmodels::PLNnetwork()} as before: the first case
+stops with "attempt to set 'colnames' on an object with less than two dimensions", the second
+passes silently. \code{"truncate"} stops the path at the first penalty that broke down either way,
+drops it and every smaller one with a warning, and records the path in
+\code{ccm@info$reduced_network_path}. A path that does not break down is fitted by the same calls
+either way. The default can be set with \code{options(hooke.network_breakdown = "truncate")}.}
 }
 \value{
 a new cell_count_model object
