@@ -1,3 +1,14 @@
+# hooke 0.3.3
+
+* `new_cell_count_model(num_threads = )` now uses that many BLAS threads when
+  R's BLAS is FlexiBLAS (as in the cluster's R 4.4.1). It used to start 64
+  whatever the value, because `RhpcBLASctl::blas_set_num_threads()` does not
+  work with FlexiBLAS. On 4 cores that could turn a fit of a few minutes into
+  hours.
+* After a fit, the BLAS and OpenMP thread counts go back to what they were
+  before it. They used to be set to the number of processors, which overrode
+  `OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS`.
+
 # hooke 0.3.1
 
 Fixes to four API bugs. Default calls return what they did before; only a
