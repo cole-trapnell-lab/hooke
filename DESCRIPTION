@@ -1,6 +1,6 @@
 Package: hooke
 Title: Differential analysis of cell counts in single-cell experiments
-Version: 0.3.1
+Version: 0.3.3
 Authors@R: 
     person(given = "Madeleine",
            family = "Duran",
@@ -50,6 +50,7 @@ Imports:
     ggforce,
     ggnewscale
 Suggests: 
+    flexiblas,
     testthat (>= 2.1.0),
     pryr (>= 0.1.4),
     knitr,

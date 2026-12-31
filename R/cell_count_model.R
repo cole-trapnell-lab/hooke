@@ -756,14 +756,14 @@ new_cell_count_model <- function(ccs,
   # created with as.formula (e.g. after pasting).
 
   tryCatch({
-    old_omp_threads = RhpcBLASctl::omp_get_num_procs()
-    old_blas_threads = RhpcBLASctl::blas_get_num_procs()
+    old_omp_threads <- RhpcBLASctl::omp_get_max_threads()
+    old_blas_threads <- get_blas_threads()
     if (num_threads > 1 && is.na(RhpcBLASctl::omp_get_num_procs())) {
       warning("OpenMP not available, no control over threads is possible.")
       num_threads <- 1
     } else {
       RhpcBLASctl::omp_set_num_threads(1)
-      RhpcBLASctl::blas_set_num_threads(num_threads)
+      set_blas_threads(num_threads)
     }
     print(paste("fitting model with", num_threads, "threads"))
 
@@ -899,7 +899,7 @@ new_cell_count_model <- function(ccs,
     #                                                                ...),)
   }, finally = {
     RhpcBLASctl::omp_set_num_threads(old_omp_threads)
-    RhpcBLASctl::blas_set_num_threads(old_blas_threads)
+    set_blas_threads(old_blas_threads)
   })
 
 

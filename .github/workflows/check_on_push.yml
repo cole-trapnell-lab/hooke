@@ -140,6 +140,8 @@ jobs:
           R -e 'remotes::install_github("cole-trapnell-lab/monocle3", ref="develop")'
           R -e 'remotes::install_github("PLN-team/PLNmodels", ref="380783983aa98f6aed948525b9855ced23350c33")'
           R CMD build .
+          # flexiblas (Suggests) is only useful where R's BLAS is FlexiBLAS, so it is not installed here.
+          export _R_CHECK_FORCE_SUGGESTS_=false
           R CMD check hooke*tar.gz
         shell: bash
 
